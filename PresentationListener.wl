@@ -125,6 +125,11 @@ Begin["`Private`"];
 SetAttributes[plKeep, HoldFirst];
 plKeep[s_Symbol, v_] := If[!ValueQ[s], s = v];
 
+(* 2026-12-16: 割り込まれた側の評価が FE へ書いている途中か (外側が CallFrontEnd)。途中で裏のタスクが FE を呼ぶと、カーネルは
+   返事を、FE は書きかけの式の残りを待って、どちらも進まない (claudecode.wl の iClaudeFETalkingQ の注)。ここの 4 つの
+   定期タスクはノートに書くので、途中ならその回を飛ばす (録音・curl は別プロセスで進むので取りこぼしは無い) *)
+plFETalkingQ[] := IntersectingQ[Stack[], {MathLink`CallFrontEnd, MathLink`CallFrontEndHeld}]
+
 billingAllowed[] := TrueQ[ClaudeCode`$iPaletteFallback]
 plKeep[$plFastMode, True];
 effectiveFastMode[] := TrueQ[$plFastMode] && billingAllowed[]
@@ -218,7 +223,7 @@ anthropicAPIKey[] := Module[{k},
 plWriteJSON[file_String, data_] := Module[{ba, s},
   ba = Quiet@Check[ExportByteArray[data, "RawJSON"], None];
   If[!ByteArrayQ[ba],
-    ba = Quiet@Check[StringToByteArray[ExportString[data, "RawJSON"], "UTF-8"], None]];
+    ba = Quiet@Check[StringToByteArray[ExportString[data, "RawJSON"], "ISO8859-1"], None]];
   If[!ByteArrayQ[ba], Return[$Failed]];
   s = OpenWrite[file, BinaryFormat -> True];
   BinaryWrite[s, Normal@ba, "Byte"]; Close[s]; file]
@@ -1263,7 +1268,7 @@ StartListener[OptionsPattern[]] := Module[{d, vd, k},
       "Text", FontColor -> RGBColor[0.7, 0.1, 0.1], FontWeight -> Bold]];
     Return[startFail["ffmpeg 録音プロセスの起動に失敗しました。デバイス名「" <>
       ToString[$dev] <> "」を確認してください。"]]];
-  $task = RunScheduledTask[tick[], 1];
+  $task = RunScheduledTask[If[!plFETalkingQ[], tick[]], 1];
   $lastStartMsg = "Started.";
   "Started."]
 
@@ -1292,7 +1297,7 @@ ResumeListener[] := (
   $running = True; $pSt = "idle"; $queue = {}; $queuedSet = {};
   $slideBuffer = {}; $prevFrameImg = None; $lastCapTime = None;
   wr[Cell[ts[] <> " - Resumed", "Text", FontColor -> RGBColor[0.2, 0.6, 0.2], FontWeight -> Bold]];
-  startContinuousRecording[]; $task = RunScheduledTask[tick[], 1]; "Resumed.")
+  startContinuousRecording[]; $task = RunScheduledTask[If[!plFETalkingQ[], tick[]], 1]; "Resumed.")
 
 (* ============================================================ *)
 (*  AskQuestion / ExportSession                                    *)
@@ -1385,7 +1390,7 @@ plApiAsync[content_List, cb_, tmo_] := Module[{k = anthropicAPIKey[], m = plsMod
     "T0" -> AbsoluteTime[], "Timeout" -> tmo|>];
   plAskEnsureTask[]; True]
 
-plAskEnsureTask[] := If[$plAskTask === None, $plAskTask = RunScheduledTask[plAskTick[], 2]]
+plAskEnsureTask[] := If[$plAskTask === None, $plAskTask = RunScheduledTask[If[!plFETalkingQ[], plAskTick[]], 2]]
 
 plAskBegin[q_String, route_String] := Module[{id = StringDelete[CreateUUID[], "-"], tag},
   tag = "pl-ask-" <> id;
@@ -1650,7 +1655,7 @@ vqStopSession[] := (
   If[$vqOwnSession && vqRealtimeQ[], Quiet@SourceVault`SourceVaultRealtimeStop[]];
   $vqOwnSession = False)
 
-vqEnsureTask[] := If[$vqTask === None, $vqTask = RunScheduledTask[vqTick[], 0.5]]
+vqEnsureTask[] := If[$vqTask === None, $vqTask = RunScheduledTask[If[!plFETalkingQ[], vqTick[]], 0.5]]
 vqStopTask[] := (If[$vqTask =!= None, Quiet@RemoveScheduledTask[$vqTask]]; $vqTask = None)
 
 VoiceQuestion[q_String] := Module[{ok},
@@ -1941,7 +1946,7 @@ plsStartFast[sys_String, user_String, k_String] := Module[{dir, id, req, out, bo
   If[Head[proc] =!= ProcessObject, Quiet@DeleteFile[req]; plCurlAuthDone[auth]; Return[$Failed]];
   $plsJob = <|"Process" -> proc, "Request" -> req, "Out" -> out, "Auth" -> auth, "Id" -> $plsRunId,
     "Sys" -> sys, "User" -> user|>;
-  If[$plsTask === None, $plsTask = RunScheduledTask[plsTick[], 1]];
+  If[$plsTask === None, $plsTask = RunScheduledTask[If[!plFETalkingQ[], plsTick[]], 1]];
   True]
 
 plsStopTask[] := (If[$plsTask =!= None, Quiet@RemoveScheduledTask[$plsTask]]; $plsTask = None)
